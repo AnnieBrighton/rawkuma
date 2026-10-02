@@ -178,7 +178,11 @@ class KumaFetcher:
         """
         await self._ensure_chrome()
         html = analyzeHTML(url, self.chrome).getHTML()
-        await html.getTEXT4HTML(url)
+        try:
+            await html.getTEXT4HTML(url)
+        except Exception as e:
+            logging.error(f"Exception:{e}")
+            return None
         return html
 
     # --------------- 検証用（TEST） ---------------
@@ -193,7 +197,7 @@ class KumaFetcher:
             await self._ensure_chrome()
             html = await self._analyze_html(url)
             if html is None:
-                logging.info("情報が取得できませんでした。url=%s", url)
+                logging.error("情報が取得できませんでした。url=%s", url)
                 return
 
             images = html.getImageList()
@@ -288,6 +292,7 @@ class KumaFetcher:
         # 作品ページ HTML 解析（作品全体の更新情報・チャプター一覧など）
         html = await self._analyze_html(url=row[BookCol.URL])
         if html is None:
+            logging.error("情報が取得できませんでした。url=%s", row[BookCol.URL])
             return
 
         url_tuples = html.getURLlists()    # [(chapter_url, chapter_num, chapter_date), ...]
@@ -378,6 +383,7 @@ class KumaFetcher:
             chapter_url = job[ChapterCol.URL]
             html2 = await self._analyze_html(url=chapter_url)
             if html2 is None:
+                logging.error("情報が取得できませんでした。url=%s", chapter_url)
                 return
             imgurls: List[str] = html2.getImageList()
             await asyncio.sleep(3)
@@ -455,6 +461,9 @@ class KumaFetcher:
         @func_hook
         async def fetch_update_list(url: str):
             html = await self._analyze_html(url=url)
+            if html is None:
+                logging.error("情報が取得できませんでした。url=%s", url)
+                return
             # getLatestPage() が返す URL リストから book_key を抽出し、候補に追加
             latest_urls = html.getLatestPage()
             latest_keys.extend([self._book_key_from_url(u['url']) for u in latest_urls])
@@ -503,6 +512,7 @@ class KumaFetcher:
         async def check_one(row: Dict[Any, Any]):
             html = await self._analyze_html(url=row[BookCol.URL])
             if html is None:
+                logging.error("情報が取得できませんでした。url=%s", row[BookCol.URL])
                 return
             update_jst = self._normalize_to_jst_dt(html.getUpdatedOn())
             logging.info("更新日時 check: %s site=%s db=%s", row[BookCol.KEY], update_jst, row.get(BookCol.KUMA_UPDATED))
