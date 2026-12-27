@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 import asyncio
 import re
 from urllib.parse import unquote
-from booksHTML import HTMLinterface, getHTML
+from booksHTML import (
+    ChapterEntry, HTMLinterface, LatestPage, getHTML,
+    _parse_html, _xpath_elements, _xpath_strings,
+)
 from zoneinfo import ZoneInfo
-from Chrome import ChromeTab
+from Chrome import Chrome, ChromeTab
 from lxml import etree
 from datetime import datetime, timedelta
-from typing import Dict, List
 
 class rawkumaHTML(getHTML, HTMLinterface):
-    def __init__(self, chrome) -> None:
+    def __init__(self, chrome: Chrome) -> None:
         super().__init__(chrome)
-        self.html2 = None
+        self.html2: etree._Element | None = None
 
-    async def getTEXT4HTML(self, url) -> None:
+    async def getTEXT4HTML(self, url: str) -> None:
         tab = ChromeTab(self.chrome)
         await tab.open()
-        await tab.get(url, timeout=120000)
+        await tab.get(url, timeout=180000)
 
-        self.html = etree.HTML(await tab.getDOM())
+        self.html = _parse_html(await tab.getDOM())
         self.html2 = None
 
         await asyncio.sleep(2)
@@ -34,7 +38,7 @@ class rawkumaHTML(getHTML, HTMLinterface):
             # Chapter Listが表示されることを確認
             try:
                 await tab.find_elements(path='//div[@id="chapter-list"]/div/a', timeout=180)
-                self.html2 = etree.HTML(await tab.getDOM())
+                self.html2 = _parse_html(await tab.getDOM())
             except Exception:
                 pass
 
@@ -42,11 +46,13 @@ class rawkumaHTML(getHTML, HTMLinterface):
         return
 
     # URLが自身とマッチ判定
-    def isMatchURL(url):
+    @staticmethod
+    def isMatchURL(url: str) -> re.Match[str] | None:
         return re.match(r"^https?://rawkuma\.(com|net)/", url)
 
     # 漫画リストURLからbookeyを取得
-    def getBookKey(url):
+    @staticmethod
+    def getBookKey(url: str) -> str | None:
         """
         「https://rawkuma.com/manga/oshi-no-ko/」 → 「oshi-no-ko」
         """
@@ -63,35 +69,36 @@ class rawkumaHTML(getHTML, HTMLinterface):
         return None
 
     # 漫画リストページURLリスト取得
-    def getUpdateListUrl(limit):
+    @staticmethod
+    def getUpdateListUrl(limit: int) -> list[str]:
         return [
             f"https://rawkuma.net/latest-update/?the_page={page}"
             for page in range(1, limit + 1)
         ]
 
     #
-    def getImageList(self):
+    def getImageList(self) -> list[str]:
         # イメージリストを取得
         # /html/body/main/div[1]/div/div[4]/section/section/img
-        return self.html.xpath('//div[@class="relative"]/section/section/img/@src')
+        return _xpath_strings(self._loaded_html, '//div[@class="relative"]/section/section/img/@src')
 
     # URLリストを取得
-    def getURLlists(self):
+    def getURLlists(self) -> list[ChapterEntry]:
         if self.html2 is None:
             # チャプター情報未取得の場合、空リストを返す
             return []
 
         # チャプターリストを取得
         # //*[@id="chapter-list"]/div
-        lists = self.html2.xpath(
+        lists = _xpath_elements(self.html2,
             '//*[@id="chapter-list"]/div'
         )
 
-        vals = []
+        vals: list[ChapterEntry] = []
         for list in lists:
-            href = list.xpath("./a/@href")
-            nums = list.xpath('./a/div[1]/div[2]/div[1]/span/text()')
-            dates = list.xpath('./a/div[1]/div[2]/div[2]/time/@datetime')
+            href = _xpath_strings(list, "./a/@href")
+            nums = _xpath_strings(list, './a/div[1]/div[2]/div[1]/span/text()')
+            dates = _xpath_strings(list, './a/div[1]/div[2]/div[2]/time/@datetime')
             vals.append(
                 (
                     unquote(href[0]) if href else None,
@@ -102,32 +109,32 @@ class rawkumaHTML(getHTML, HTMLinterface):
         return vals
 
     # TAGリストを取得
-    def getTAGlist(self):
+    def getTAGlist(self) -> list[str]:
         # Genres:情報を取得
         # //*[@id="tabpanel-description"]/div/div/div[2]/div/a/span
-        return self.html.xpath(
+        return _xpath_strings(self._loaded_html,
             '//*[@id="tabpanel-description"]/div/div/div[2]/div/a/span/text()'
         )
 
     # artistリストを取得
-    def getARTIST(self):
+    def getARTIST(self) -> list[str]:
         # Artist
         return []
 
     # Titleを取得
-    def getTitle(self):
+    def getTitle(self) -> list[str]:
         # Alternative Titles
         # /html/body/main/article/section/div/div[2]/div[1]/div
-        lists = self.html.xpath(
+        lists = _xpath_strings(self._loaded_html,
             '//article/section/div/div//h1[contains(@itemprop,"name")]/../div/text()'
         )
         titles = str(lists[0]).split(",") if lists else []
         return [val.strip() for val in titles]
 
-    def getDescription(self):
+    def getDescription(self) -> str:
         # Synopsis Strategic Lovers
         # //*[@id="tabpanel-description"]/div/div/div/div/p
-        lists = self.html.xpath(
+        lists = _xpath_strings(self._loaded_html,
             '//*[@id="tabpanel-description"]/div/div/div/div/p/text()'
         )
         return "\n".join([str(var).strip() for var in lists])
@@ -141,18 +148,18 @@ class rawkumaHTML(getHTML, HTMLinterface):
     def getUpdatedOn(self) -> datetime | None:
         # Updated On
         # /html/body/main/article/section/div/div[1]/div[5]/div[8]/div/p
-        lists = self.html.xpath('//div[h1/span/text()="Last Updates"]/div[contains(@class, "inline")]/p[contains(@class, "inline")]/text()')
+        lists = _xpath_strings(self._loaded_html, '//div[h1/span/text()="Last Updates"]/div[contains(@class, "inline")]/p[contains(@class, "inline")]/text()')
         if lists:
             return self._getTimeStamp("%Y-%m-%dT%H:%M:%S%z", lists[0].strip())
         else:
             return None
 
-    def getThumbnail(self):
+    def getThumbnail(self) -> str | None:
         # //main/article/section/div/div[1]/div[1]/img/@src
-        lists = self.html.xpath('//main/article/section/div/div/div[contains(@class, "contents")]/img/@src')
+        lists = _xpath_strings(self._loaded_html, '//main/article/section/div/div/div[contains(@class, "contents")]/img/@src')
         return re.sub(r"^//", r"https://", lists[0]) if lists else None
 
-    def getURL2Chapter(self, url) -> List[str]:
+    def getURL2Chapter(self, url: str) -> str:
         chapter = "0000.000.000"
         list = re.search(r"^https?://.*/chapter-([0-9]+)\.([0-9]+)\.([0-9]+)\.[0-9]*/$", url)
         if list:
@@ -171,32 +178,32 @@ class rawkumaHTML(getHTML, HTMLinterface):
         return chapter
 
     # 検索ページからのURL取得
-    def getLatestPage(self) -> List[Dict[str, List]]:
+    def getLatestPage(self) -> list[LatestPage]:
         # //*[@id="search-results"]/div/div[1]/div[1]/a/@href
-        search_lists = self.html.xpath('//div[@id="search-results"]/div/div')
-        
-        results = []
-        for list in search_lists:
-            if list.xpath('./div[contains(@class, "overflow-hidden")]/a/@href'):
-                a = {}
-                a['url'] = list.xpath('./div[contains(@class, "overflow-hidden")]/a/@href')[0]
+        search_lists = _xpath_elements(self._loaded_html, '//div[@id="search-results"]/div/div')
 
-                a['chapter'] = []
-                for chap in list.xpath('./a'):
-                    if chap.xpath('./@href'):
-                        a['chapter'].append({'url': chap.xpath('./@href')[0],
-                                             'num': chap.xpath('./div/p/text()')[0].strip(),
-                                             'date': datetime.strptime(chap.xpath('./div/time/@datetime')[0], "%Y-%m-%dT%H:%M:%S%z").astimezone(ZoneInfo("Asia/Tokyo"))})
+        results: list[LatestPage] = []
+        for list in search_lists:
+            if _xpath_strings(list, './div[contains(@class, "overflow-hidden")]/a/@href'):
+                a: LatestPage = {
+                    'url': _xpath_strings(list, './div[contains(@class, "overflow-hidden")]/a/@href')[0],
+                    'chapter': [],
+                }
+                for chap in _xpath_elements(list, './a'):
+                    if _xpath_strings(chap, './@href'):
+                        a['chapter'].append({'url': _xpath_strings(chap, './@href')[0],
+                                             'num': _xpath_strings(chap, './div/p/text()')[0].strip(),
+                                             'date': datetime.strptime(_xpath_strings(chap, './div/time/@datetime')[0], "%Y-%m-%dT%H:%M:%S%z").astimezone(ZoneInfo("Asia/Tokyo"))})
 
                 results.append(a)
 
         return results
 
-    def _getTimeStamp(self, timefmt: str, timestamp: str) -> datetime | None:
+    def _getTimeStamp(self, timefmt: str, timestamp: str) -> datetime:
         # 「10 minutes ago」「2 hours ago」「1 days ago」「05-04-2023」
 
         if timestamp == "Just now":
-            return datetime.now(ZoneInfo("Asia/Tokyo")).replace(hour=0,minute=0, second=0, microsecond=0)
+            return datetime.now(ZoneInfo("Asia/Tokyo")).replace(minute=0, second=0, microsecond=0)
 
         date = None
 
@@ -205,15 +212,23 @@ class rawkumaHTML(getHTML, HTMLinterface):
         h = re.search(r"(\d+) hours? ago", timestamp)
         d = re.search(r"(\d+) days? ago", timestamp)
         mo = re.search(r"(\d+) months? ago", timestamp)
+        y = re.search(r"(\d+) year? ago", timestamp)
 
-        if s is None and m is None and h is None and d is None and mo is None:
-            date = datetime.strptime(timestamp, timefmt).astimezone(ZoneInfo("Asia/Tokyo"))
+        if s is None and m is None and h is None and d is None and mo is None and y is None:
+            return datetime.strptime(timestamp, timefmt).astimezone(ZoneInfo("Asia/Tokyo")).replace(minute=0, second=0, microsecond=0)
         else:
             date = datetime.now(ZoneInfo("Asia/Tokyo")) - timedelta(
                 seconds=int(s.group(1)) if s is not None else 0,
                 minutes=int(m.group(1)) if m is not None else 0,
                 hours=int(h.group(1)) if h is not None else 0,
-                days=int(d.group(1)) if d is not None else int(mo.group(1)) * 30 if mo is not None else 0,
+                days=int(d.group(1)) if d is not None else int(mo.group(1)) * 30 if mo is not None else int(y.group(1)) * 365 if y is not None else 0,
             )
 
-        return date.replace(minute=0, second=0, microsecond=0)
+            if y is not None:
+                return date.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+            elif m is not None:
+                return date.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            elif d is not None:
+                return date.replace(hour=0, minute=0, second=0, microsecond=0)
+            else:
+                return date.replace(minute=0, second=0, microsecond=0)
