@@ -656,7 +656,36 @@ class KumaFetcher:
         logging.info("title updated")
 
     @func_hook
-    def update_thumb(self, url: str, thumb: str) -> None:
+    async def update_thumb2(self, book_id: int|None) -> None:
+        """ 指定したbook_idのサムネイル情報をインターネットから取得して更新する """
+        if book_id:
+            rows = self.db.select_book({BookCol.ID: book_id, BookCol.URL: None})
+        else:
+            rows = self.db.select_book({BookCol.URL: None})
+
+        try:
+            await self._ensure_chrome()
+            for row in rows:
+                id = row[BookCol.ID]
+                url = row[BookCol.URL]
+                logging.info(f"強制更新: {id=} {url=}")
+
+                # 作品ページ HTML 解析（作品全体の更新情報・チャプター一覧など）
+                html = await self._analyze_html(url=url)
+                if html is None:
+                    logging.error(f"情報が取得できませんでした。url={url}")
+                    return
+
+                thumb = html.getThumbnail()
+
+                self.db.update_book(id, { BookCol.KUMA_THUMB: thumb })
+
+            await asyncio.sleep(2)
+        finally:
+            await self._shutdown_chrome()
+
+    @func_hook
+    def update_thumb(self, url: str, thumb: str|None) -> None:
         """
         BOOK タイトルの手動更新（NFC 正規化）
         """
@@ -665,8 +694,9 @@ class KumaFetcher:
             logging.warning("book not found")
             return
 
-        if thumb == "":
-            self.db.update_book(book_id, {BookCol.THUMB: None})
+        if thumb is None or thumb.upper() == "ALL":
+            with asyncio.Runner() as runner:
+                runner.run(self.update_thumb2(None if thumb else book_id))
         else:
             self.db.update_book(book_id, {BookCol.THUMB: thumb.strip()})
         self.db.commit()
@@ -733,6 +763,8 @@ def main():
             asyncio.run(app.testbook(url))
         elif url.upper() == "SEARCH":
             app.search(arg)
+        elif arg.upper() == "THUMB":
+            app.update_thumb(url, None)
         else:
             logging.info("不明な引数: %s", arg)
         app.db.close()
