@@ -167,7 +167,7 @@ class rawkumaHTML(getHTML, HTMLinterface):
                 chapter = "%04d.%03d.000" % (int(list.group(1)), int(list.group(2)))
             else:
                 # https://rawkuma.net/series/mahouka-koukou-no-yuutousei/chapter/77
-                list = re.search(r"^https?://.*/chapter/([0-9]+)\.[0-9]*/?$", url)
+                list = re.search(r"^https?://.*/chapter/([0-9]+)/?$", url)
                 if list:
                     chapter = "%04d.000.000" % int(list.group(1))
 
